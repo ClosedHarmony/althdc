@@ -1,5 +1,8 @@
 # HarmonyOS root deployment
 
+For the independent **HDC wire-protocol backend**, see [HDC.md](HDC.md).
+The commands below describe the existing ADB/TLS backend.
+
 This entry point runs the altdb protocol implementation from a root HDC shell.
 HarmonyOS does not provide KernelSU module lifecycle hooks, so the daemon is
 placed under `/data/local/althdc` and launched explicitly from HDC or an

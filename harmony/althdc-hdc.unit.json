@@ -1,0 +1,11 @@
+{
+  "command": ["/bin/sh", "/data/local/althdc/run-hdc.sh"],
+  "directory": "/data/local/althdc",
+  "environment": {
+    "ALTHDC_DIR": "/data/local/althdc",
+    "ALTHDC_HDC_PORT": "9711"
+  },
+  "restart": true,
+  "max_restarts": 10,
+  "stop_timeout_seconds": 10
+}

@@ -10,4 +10,4 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_RUSTFLAGS="-C link-arg=--target=a
 cd "$ROOT"
 rustup target add aarch64-unknown-linux-ohos
 python3 scripts/fetch-deps.py
-cargo build --locked --release --target aarch64-unknown-linux-ohos --bin altdb
+cargo build --locked --release --target aarch64-unknown-linux-ohos --bins

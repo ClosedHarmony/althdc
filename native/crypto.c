@@ -31,6 +31,30 @@ typedef struct {
 int altdb_random(uint8_t *out, size_t len) {
     return RAND_bytes(out, len);
 }
+
+/* HDC 3.x host authentication: RSA-PSS/SHA-512 with digest-sized salt. */
+int althdc_hdc_verify(const uint8_t *pem, size_t pem_len, const uint8_t *token,
+                     size_t token_len, const uint8_t *sig, size_t sig_len) {
+    if (pem_len > 4096 || token_len > 128 || sig_len > 1024)
+        return 0;
+    BIO *bio = BIO_new_mem_buf(pem, (int)pem_len);
+    EVP_PKEY *key = bio ? PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL) : NULL;
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    EVP_PKEY_CTX *pctx = NULL;
+    int ok = 0;
+    if (!key || !ctx || EVP_PKEY_id(key) != EVP_PKEY_RSA || EVP_PKEY_bits(key) < 3072)
+        goto done;
+    if (EVP_DigestVerifyInit(ctx, &pctx, EVP_sha512(), NULL, key) != 1 ||
+        EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) != 1 ||
+        EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, SHA512_DIGEST_LENGTH) != 1)
+        goto done;
+    ok = EVP_DigestVerify(ctx, sig, sig_len, token, token_len) == 1;
+done:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    BIO_free(bio);
+    return ok;
+}
 void altdb_free(void *p) {
     OPENSSL_free(p);
 }
