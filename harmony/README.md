@@ -15,7 +15,8 @@ HDC=/path/to/hdc ALTHDC_BINARY=target/aarch64-linux-android/release/altdb \
 Start the daemon as root:
 
 ```sh
-hdc shell 'setsid /data/local/althdc/bin/althdc daemon \
+hdc shell 'ALTHDC_STANDALONE=1 ALTHDC_DIR=/data/local/althdc \
+  setsid /data/local/althdc/bin/althdc daemon \
   >/data/local/althdc/run/daemon.log 2>&1 </dev/null &'
 ```
 

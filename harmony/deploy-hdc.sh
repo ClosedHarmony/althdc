@@ -16,4 +16,4 @@ BINARY=${ALTHDC_BINARY:-$ROOT/target/aarch64-linux-android/release/altdb}
 "$HDC" file send "$BINARY" "$REMOTE/bin/althdc"
 "$HDC" shell "chmod 755 '$REMOTE/bin/althdc'"
 echo "installed at $REMOTE/bin/althdc"
-echo "run as root: $REMOTE/bin/althdc daemon >/data/local/althdc/run/daemon.log 2>&1 &"
+echo "run as root: ALTHDC_STANDALONE=1 ALTHDC_DIR=$REMOTE $REMOTE/bin/althdc daemon >/data/local/althdc/run/daemon.log 2>&1 &"
