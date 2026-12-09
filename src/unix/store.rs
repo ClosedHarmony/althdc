@@ -2,7 +2,7 @@ use crate::{
     config::{Config, Host, MAX_HOSTS},
     crypto::{self, Identity},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
@@ -34,7 +34,10 @@ pub fn atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing state directory"))?;
-    let temp = parent.join(format!(".{}.tmp", crypto::hex(&crypto::random::<8>()?)));
+    let temp = parent.join(format!(
+        ".{}.tmp",
+        crypto::hex(&crypto::random::<8>().context("state temporary name randomness")?)
+    ));
     let backup = parent.join(format!(
         ".{}.rollback",
         crypto::hex(&crypto::random::<8>()?)
@@ -46,18 +49,21 @@ pub fn atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
             .create_new(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&temp)?;
+            .open(&temp)
+            .context("create temporary state file")?;
         serde_json::to_writer(&mut file, value)?;
         file.write_all(b"\n")?;
-        file.sync_all()?;
+        file.sync_all().context("sync temporary state file")?;
         let directory = File::open(parent)?;
         let had_previous = match fs::hard_link(path, &backup) {
             Ok(()) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e).context("hard-link state rollback"),
         };
-        directory.sync_all()?;
-        fs::rename(&temp, path)?;
+        directory
+            .sync_all()
+            .context("sync state directory before rename")?;
+        fs::rename(&temp, path).context("rename temporary state file")?;
         if let Err(error) = directory.sync_all() {
             // Preserve the previously active configuration if the directory
             // cannot durably commit the rename. A rollback failure is explicit.

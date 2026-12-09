@@ -31,7 +31,7 @@ pub struct Info {
 /// In that mode the caller is already privileged and the daemon must not try
 /// to access the Android-only KernelSU UAPI or SELinux domains.
 pub fn standalone() -> bool {
-    std::env::var_os("ALTHDC_STANDALONE").is_some_and(|value| value == "1")
+    cfg!(target_env = "ohos")
 }
 
 fn validate_info(info: &Info) -> Result<()> {
@@ -201,12 +201,13 @@ pub fn restrict_network(test: bool) -> Result<()> {
         );
         return Ok(());
     }
-    if standalone() {
-        return Ok(());
+    if !standalone() {
+        prevent_escalation()?;
     }
-    prevent_escalation()?;
     identity(2000, &[3003])?;
-    context("u:r:altdb_net:s0")?;
+    if !standalone() {
+        context("u:r:altdb_net:s0")?;
+    }
     ensure!(
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0,
         "no_new_privs failed"
@@ -231,6 +232,13 @@ pub fn restrict_service(root: bool, test: bool) -> Result<()> {
             unsafe { libc::geteuid() } == 0,
             "standalone mode requires root"
         );
+        if !root {
+            ensure!(
+                unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } == 0,
+                "shell no_new_privs failed"
+            );
+            identity(2000, &[1007, 3009])?;
+        }
         return Ok(());
     }
     if root {
@@ -250,7 +258,7 @@ pub fn restrict_service(root: bool, test: bool) -> Result<()> {
 
 fn identity(uid: u32, groups: &[u32]) -> Result<()> {
     // Drop the capability bounding set before giving up CAP_SETPCAP.
-    for cap in 0..64 {
+    for cap in 0..if standalone() { 0 } else { 64 } {
         let present = unsafe { libc::prctl(libc::PR_CAPBSET_READ, cap, 0, 0, 0) };
         if present < 0 {
             ensure!(

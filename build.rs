@@ -19,6 +19,8 @@ fn main() {
         "ALTDB_NATIVE_JOBS",
         "CARGO_NDK_SYSROOT_PATH",
         "CARGO_NDK_SYSROOT_LIBS_PATH",
+        "ALTDB_HARMONY_SYSROOT",
+        "ALTDB_HARMONY_LLVM",
     ] {
         println!("cargo:rerun-if-env-changed={key}");
     }
@@ -101,7 +103,7 @@ fn main() {
                 "-DCMAKE_SYSTEM_NAME=Linux",
                 "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
                 "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
-                "-DBORINGSSL_NO_ASM=1",
+                "-DOPENSSL_NO_ASM=1",
             ])
             .arg(format!(
                 "-DCMAKE_C_COMPILER={}",
@@ -134,6 +136,11 @@ fn main() {
         println!(
             "cargo:rustc-link-search=native={}",
             llvm.join("lib/aarch64-linux-ohos/c++").display()
+        );
+        println!(
+            "cargo:rustc-link-arg={}",
+            llvm.join("lib/clang/15.0.4/lib/aarch64-linux-ohos/libclang_rt.builtins.a")
+                .display()
         );
     }
     run(&mut configure);

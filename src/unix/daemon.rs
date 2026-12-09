@@ -581,7 +581,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         !test || !cfg!(target_os = "android"),
         "test mode is unavailable on Android"
     );
-    if !test && !ksu::standalone() {
+    if !test {
         ksu::check()?;
     }
     STOP.store(false, Ordering::Relaxed);
