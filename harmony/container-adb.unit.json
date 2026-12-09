@@ -1,0 +1,12 @@
+{
+  "command": ["/bin/sh", "/data/local/althdc/run-container-adb.sh"],
+  "directory": "/data/local/althdc",
+  "environment": {
+    "ALTHDC_DIR": "/data/local/althdc",
+    "ANCO_ADB_LISTEN": "127.0.0.1:5556",
+    "ANCO_ADB_TARGET_PORT": "5555"
+  },
+  "restart": true,
+  "max_restarts": 10,
+  "stop_timeout_seconds": 10
+}

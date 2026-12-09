@@ -1,6 +1,8 @@
 # HarmonyOS root deployment
 
 For the independent **HDC wire-protocol backend**, see [HDC.md](HDC.md).
+For a distinct ADB endpoint into the **Android container**, see
+[CONTAINER-ADB.md](CONTAINER-ADB.md).
 The commands below describe the existing ADB/TLS backend.
 
 This entry point runs the altdb protocol implementation from a root HDC shell.

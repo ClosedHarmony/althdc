@@ -1,0 +1,66 @@
+# Android-container ADB relay
+
+Three separate endpoints:
+
+| Service | Environment | Endpoint |
+| --- | --- | --- |
+| althdc TLS ADB | Outer HarmonyOS | Configured altdb connection port |
+| althdc-hdc | Outer HarmonyOS | NetBird IP:9711 |
+| anco-adb-relay | Android 16 container | Host loopback:5556 -> container loopback:5555 |
+
+On the test device, the container `adbd` listens on `[::]:5555`, with IPv4
+loopback supported. `service.adb.tcp.port` and `persist.adb.tcp.port` are empty;
+the socket table, not these properties, establishes the actual port.
+
+Build all binaries with `sh harmony/build.sh`. Start the relay as root:
+
+```sh
+/data/local/althdc/bin/anco-adb-relay CONTAINER_ZYGOTE_PID 127.0.0.1:5556 5555
+```
+
+The parent binds only loopback or a verified NetBird `wt0` address. It creates
+one child per connection, enters the container network namespace in that child,
+then drops root and capabilities before forwarding any bytes. Mount namespaces
+are not changed. ADB authentication remains end-to-end with the container's
+`adbd`; this relay neither accepts keys nor bypasses authentication.
+
+Local host connection through USB HDC:
+
+```sh
+hdc -t USB_SERIAL fport tcp:5038 tcp:5556
+adb connect 127.0.0.1:5038
+adb -s 127.0.0.1:5038 shell 'getprop ro.build.version.release; id'
+```
+
+The current Mac test server is isolated on port 5041, so add `adb -P 5041` to
+the commands when using that server. Other ADB servers and devices are untouched.
+
+For direct NetBird use, bind the relay to its overlay address instead of
+loopback, then use `adb connect NETBIRD_IP:5556`. This is a supported bind mode
+but has not yet been validated end-to-end on the test device. Never bind to
+`0.0.0.0` or the physical Wi-Fi address.
+
+## Authorization and container sleep
+
+The Mac ADB public key was appended to the container's existing `adb_keys`
+after backing it up; only container `adbd` was restarted. Authentication then
+succeeded. The private key stayed on the Mac.
+
+The final native relay build also passed a 1 MiB binary push/pull comparison
+against the container's real adbd. No custom file-transfer protocol is involved:
+the relay transparently carries the standard ADB sync protocol.
+
+The device freezes the Android container when idle. Both its parent cgroup
+and `container_shutdown` can be `FROZEN`. TCP connections may establish while
+the frozen `adbd` cannot accept or respond, resulting in an offline connection.
+Process existence alone is not evidence the container is executing.
+
+Validation temporarily thawed only those two container cgroups, verified ADB
+authentication and an Android 16 shell (`u:r:aoco_shell:s0`, distinct mount
+namespace, `/system/bin/pm`), then restored both original frozen states. The
+relay does **not** thaw or keep the container awake. Prefer opening an Android
+app to let the platform wake it normally.
+
+`run-container-adb.sh` discovers zygote at startup; the companion supervisor
+unit is a template, not enabled yet. Restart the relay after a full container
+restart so its target PID is refreshed.
