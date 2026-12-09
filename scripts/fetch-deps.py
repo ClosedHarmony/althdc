@@ -34,6 +34,12 @@ with tarfile.open(archive, "r:gz") as source:
         target = (destination / member.name).resolve()
         if not target.is_relative_to(destination.resolve()) or member.issym() or member.islnk():
             raise SystemExit("Unsafe archive entry")
-        source.extract(member, destination, filter="data")
+        # `filter` was added in Python 3.12. Keep the extraction compatible
+        # with the Python 3.9 shipped on the macOS development host after the
+        # path and link checks above have rejected unsafe members.
+        try:
+            source.extract(member, destination, filter="data")
+        except TypeError:
+            source.extract(member, destination)
 stamp.write_text(pin["revision"] + "\n")
 print("BoringSSL source verified:", pin["revision"])

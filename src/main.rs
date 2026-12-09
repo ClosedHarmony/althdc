@@ -2,7 +2,7 @@ use altdb::config::{Control, DATA_DIR};
 use altdb::unix::{daemon, ksu, pty, services, worker};
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use std::path::Path;
+use std::path::PathBuf;
 
 fn main() {
     if let Err(e) = run() {
@@ -27,11 +27,11 @@ fn run() -> Result<()> {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let path = Path::new(DATA_DIR);
+    let path = PathBuf::from(std::env::var_os("ALTHDC_DIR").unwrap_or_else(|| DATA_DIR.into()));
     match args[0].as_str() {
         "daemon" => {
             ensure!(args.len() == 1, "unexpected daemon options");
-            daemon::run(path, false)
+            daemon::run(&path, false)
         }
         "worker" => worker::run(),
         "service" => services::run(),
@@ -102,7 +102,7 @@ fn run() -> Result<()> {
                     _ => bail!("unsupported control operation"),
                 }
             };
-            let reply = daemon::control(path, &request)?;
+            let reply = daemon::control(&path, &request)?;
             if args[1] == "toggle" && reply["ok"].as_bool() == Some(true) {
                 let enabled = reply["data"]["config"]["enabled"]
                     .as_bool()
@@ -120,13 +120,13 @@ fn run() -> Result<()> {
         #[cfg(not(target_os = "android"))]
         "test-daemon" => {
             ensure!(args.len() == 2, "test state path required");
-            daemon::run(Path::new(&args[1]), true)
+            daemon::run(&PathBuf::from(&args[1]), true)
         }
         #[cfg(not(target_os = "android"))]
         "test-ctl" => {
             ensure!(args.len() == 3, "test state path and JSON required");
             let request: Control = serde_json::from_str(&args[2])?;
-            println!("{}", daemon::control(Path::new(&args[1]), &request)?);
+            println!("{}", daemon::control(&PathBuf::from(&args[1]), &request)?);
             Ok(())
         }
         _ => bail!("unsupported operation"),

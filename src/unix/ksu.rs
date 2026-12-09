@@ -27,6 +27,13 @@ pub struct Info {
     pub uapi_version: u32,
 }
 
+/// HarmonyOS engineering builds expose a root HDC shell without KernelSU.
+/// In that mode the caller is already privileged and the daemon must not try
+/// to access the Android-only KernelSU UAPI or SELinux domains.
+pub fn standalone() -> bool {
+    std::env::var_os("ALTHDC_STANDALONE").is_some_and(|value| value == "1")
+}
+
 fn validate_info(info: &Info) -> Result<()> {
     ensure!(
         info.version >= MIN_KSU,
@@ -86,6 +93,9 @@ pub fn prevent_escalation() -> Result<()> {
 
 pub fn check() -> Result<Info> {
     ensure!(unsafe { libc::geteuid() } == 0, "requires root");
+    if standalone() {
+        return Ok(Info::default());
+    }
     ensure!(
         property("ro.build.version.sdk")?.parse::<u32>()? >= 30,
         "requires Android 11+"
@@ -191,6 +201,9 @@ pub fn restrict_network(test: bool) -> Result<()> {
         );
         return Ok(());
     }
+    if standalone() {
+        return Ok(());
+    }
     prevent_escalation()?;
     identity(2000, &[3003])?;
     context("u:r:altdb_net:s0")?;
@@ -210,6 +223,13 @@ pub fn restrict_service(root: bool, test: bool) -> Result<()> {
         ensure!(
             !cfg!(target_os = "android"),
             "test mode is unavailable on Android"
+        );
+        return Ok(());
+    }
+    if standalone() {
+        ensure!(
+            unsafe { libc::geteuid() } == 0,
+            "standalone mode requires root"
         );
         return Ok(());
     }

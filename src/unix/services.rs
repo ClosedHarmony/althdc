@@ -287,10 +287,16 @@ fn shell(
     test: bool,
     prepared: Option<pty::Pty>,
 ) -> Result<()> {
-    let shell = if test { "/bin/sh" } else { "/system/bin/sh" };
+    let shell = if test || ksu::standalone() {
+        "/bin/sh"
+    } else {
+        "/system/bin/sh"
+    };
     let mut command = Command::new(shell);
     let path = if test {
         "/usr/bin:/bin"
+    } else if ksu::standalone() {
+        "/usr/bin:/bin:/system/bin"
     } else {
         environment::ANDROID_PATH
     };
@@ -306,7 +312,7 @@ fn shell(
         .env_clear()
         .env(
             "PATH",
-            if root {
+            if root && !ksu::standalone() {
                 format!("{path}:/data/adb/ksu/bin")
             } else {
                 path.to_owned()

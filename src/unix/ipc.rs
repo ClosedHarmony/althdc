@@ -111,12 +111,16 @@ pub fn send<T: Serialize>(socket: RawFd, message: &T, fds: &[RawFd]) -> Result<(
             "too many IPC descriptors"
         );
         msg.msg_control = ancillary.as_mut_ptr().cast();
-        msg.msg_controllen = len;
+        msg.msg_controllen = len
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("IPC control buffer too large"))?;
         unsafe {
             let c = libc::CMSG_FIRSTHDR(&msg);
             (*c).cmsg_level = libc::SOL_SOCKET;
             (*c).cmsg_type = libc::SCM_RIGHTS;
-            (*c).cmsg_len = libc::CMSG_LEN(mem::size_of_val(fds) as u32) as usize;
+            (*c).cmsg_len = libc::CMSG_LEN(mem::size_of_val(fds) as u32)
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("IPC control length overflow"))?;
             std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast(), fds.len());
         }
     }
@@ -139,7 +143,9 @@ pub fn receive<T: DeserializeOwned>(socket: RawFd) -> Result<(T, Vec<OwnedFd>)> 
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = ancillary.as_mut_ptr().cast();
-    msg.msg_controllen = mem::size_of_val(&ancillary);
+    msg.msg_controllen = mem::size_of_val(&ancillary)
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("IPC control buffer too large"))?;
     let n = unsafe { libc::recvmsg(socket, &mut msg, libc::MSG_CMSG_CLOEXEC) };
     if n < 0 {
         return Err(io::Error::last_os_error().into());
@@ -149,7 +155,8 @@ pub fn receive<T: DeserializeOwned>(socket: RawFd) -> Result<(T, Vec<OwnedFd>)> 
         let mut c = libc::CMSG_FIRSTHDR(&msg);
         while !c.is_null() {
             if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
-                let bytes = (*c).cmsg_len.saturating_sub(libc::CMSG_LEN(0) as usize);
+                let bytes = (*c).cmsg_len as usize;
+                let bytes = bytes.saturating_sub(libc::CMSG_LEN(0) as usize);
                 for i in 0..bytes / mem::size_of::<RawFd>() {
                     fds.push(OwnedFd::from_raw_fd(std::ptr::read_unaligned(
                         libc::CMSG_DATA(c).cast::<RawFd>().add(i),

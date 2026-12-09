@@ -41,6 +41,7 @@ fn main() {
         "BoringSSL is missing; run python3 scripts/fetch-deps.py"
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("native-cargo-ndk");
+    let harmony_sysroot = env::var_os("ALTDB_HARMONY_SYSROOT").map(PathBuf::from);
     let mut configure = Command::new("cmake");
     configure
         .arg("-S")
@@ -90,6 +91,50 @@ fn main() {
             libs.join("30").display()
         );
         println!("cargo:rustc-link-search=native={}", libs.display());
+    } else if let Some(sysroot) = harmony_sysroot.as_ref() {
+        let llvm = env::var_os("ALTDB_HARMONY_LLVM")
+            .map(PathBuf::from)
+            .expect("ALTDB_HARMONY_LLVM is required with ALTDB_HARMONY_SYSROOT");
+        let target_lib = sysroot.join("usr/lib/aarch64-linux-ohos");
+        configure
+            .args([
+                "-DCMAKE_SYSTEM_NAME=Linux",
+                "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
+                "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+                "-DBORINGSSL_NO_ASM=1",
+            ])
+            .arg(format!(
+                "-DCMAKE_C_COMPILER={}",
+                llvm.join("bin/clang").display()
+            ))
+            .arg(format!(
+                "-DCMAKE_CXX_COMPILER={}",
+                llvm.join("bin/clang++").display()
+            ))
+            .arg(format!(
+                "-DCMAKE_C_FLAGS=--target=aarch64-linux-ohos --sysroot={}",
+                sysroot.display()
+            ))
+            .arg(format!(
+                "-DCMAKE_CXX_FLAGS=--target=aarch64-linux-ohos --sysroot={} -I{}/include/c++",
+                sysroot.display(),
+                llvm.display()
+            ))
+            .arg(format!(
+                "-DCMAKE_EXE_LINKER_FLAGS=--target=aarch64-linux-ohos --sysroot={} -L{} -L{}/c++",
+                sysroot.display(),
+                target_lib.display(),
+                llvm.join("lib/aarch64-linux-ohos").display()
+            ));
+        println!("cargo:rustc-link-search=native={}", target_lib.display());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            llvm.join("lib/aarch64-linux-ohos").display()
+        );
+        println!(
+            "cargo:rustc-link-search=native={}",
+            llvm.join("lib/aarch64-linux-ohos/c++").display()
+        );
     }
     run(&mut configure);
     run(Command::new("cmake")
@@ -104,9 +149,12 @@ fn main() {
     for lib in ["altdb_crypto", "ssl", "crypto"] {
         println!("cargo:rustc-link-lib=static={lib}");
     }
-    if target_os == "android" {
+    if target_os == "android" || harmony_sysroot.is_some() {
         println!("cargo:rustc-link-lib=static=c++_static");
         println!("cargo:rustc-link-lib=static=c++abi");
+        if harmony_sysroot.is_some() {
+            println!("cargo:rustc-link-lib=static=unwind");
+        }
     } else {
         println!("cargo:rustc-link-lib=stdc++");
     }

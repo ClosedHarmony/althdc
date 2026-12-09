@@ -581,7 +581,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         !test || !cfg!(target_os = "android"),
         "test mode is unavailable on Android"
     );
-    if !test {
+    if !test && !ksu::standalone() {
         ksu::check()?;
     }
     STOP.store(false, Ordering::Relaxed);
@@ -620,7 +620,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
     let mut network_check = Instant::now() - Duration::from_secs(10);
     // The Android settings command can take hundreds of milliseconds. Keep
     // it off the supervisor's authentication / service-start / control path.
-    let native_monitor = if test {
+    let native_monitor = if test || ksu::standalone() {
         None
     } else {
         Some(ksu::NativeMonitor::start()?)
@@ -710,18 +710,22 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
                 let (reason, waiting_settings) = if test {
                     (None, false)
                 } else {
-                    match ksu::native_properties() {
-                        Ok(Some(reason)) => (Some(reason), false),
-                        Ok(None) => native_monitor
-                            .as_ref()
-                            .unwrap()
-                            .status(d.worker.is_some() && d.state == "running"),
-                        Err(error) => (
-                            Some(format!(
-                                "Cannot read system debugging state; service paused: {error}"
-                            )),
-                            false,
-                        ),
+                    if ksu::standalone() {
+                        (None, false)
+                    } else {
+                        match ksu::native_properties() {
+                            Ok(Some(reason)) => (Some(reason), false),
+                            Ok(None) => native_monitor
+                                .as_ref()
+                                .unwrap()
+                                .status(d.worker.is_some() && d.state == "running"),
+                            Err(error) => (
+                                Some(format!(
+                                    "Cannot read system debugging state; service paused: {error}"
+                                )),
+                                false,
+                            ),
+                        }
                     }
                 };
                 if let Some(reason) = reason {
