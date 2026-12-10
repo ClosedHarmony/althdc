@@ -25,6 +25,7 @@ const HANDSHAKE: u32 = 1;
 const CLOSE: u32 = 2;
 const ECHO_RAW: u32 = 10;
 const EXECUTE: u32 = 1001;
+mod forward;
 
 unsafe extern "C" {
     fn althdc_hdc_verify(
@@ -327,49 +328,70 @@ fn session(mut stream: TcpStream, pem: &[u8]) -> Result<()> {
     stream.set_nodelay(true)?;
     handshake(&mut stream, pem)?;
     stream.set_read_timeout(None)?;
+    let writer = Arc::new(std::sync::Mutex::new(stream.try_clone()?));
+    let mut forwarding = forward::Forwarding::new(writer.clone());
     loop {
         let p = Packet::read(&mut stream)?;
         match p.command {
+            12 => { /* Host announces a task channel before forward setup. */ }
+            2501 | 2503 | 2505 | 2506 => {
+                forwarding.dispatch(p)?;
+            }
             5000 => { /* Optional HDC heartbeat, no service dispatch. */ }
             EXECUTE => {
                 let body =
                     execute(&p.body).unwrap_or_else(|e| format!("althdc: {e}\n").into_bytes());
-                Packet {
-                    channel: p.channel,
-                    command: ECHO_RAW,
-                    body,
-                }
-                .write(&mut stream)?;
-                Packet {
-                    channel: p.channel,
-                    command: CLOSE,
-                    body: vec![1],
-                }
-                .write(&mut stream)?;
-            }
-            CLOSE => {
-                if p.body.first().is_some_and(|b| *b > 0) {
+                forward::send(
+                    &writer,
+                    Packet {
+                        channel: p.channel,
+                        command: ECHO_RAW,
+                        body,
+                    },
+                )?;
+                forward::send(
+                    &writer,
                     Packet {
                         channel: p.channel,
                         command: CLOSE,
-                        body: vec![p.body[0] - 1],
-                    }
-                    .write(&mut stream)?;
+                        body: vec![1],
+                    },
+                )?;
+            }
+            CLOSE => {
+                forwarding.close_channel(p.channel);
+                if p.body.first().is_some_and(|b| *b > 0) {
+                    forward::send(
+                        &writer,
+                        Packet {
+                            channel: p.channel,
+                            command: CLOSE,
+                            body: vec![p.body[0] - 1],
+                        },
+                    )?;
                 }
             }
             _ => {
-                Packet {
-                    channel: p.channel,
-                    command: 9,
-                    body: b"\0This HDC prototype supports command shells only\0".to_vec(),
-                }
-                .write(&mut stream)?;
-                Packet {
-                    channel: p.channel,
-                    command: CLOSE,
-                    body: vec![1],
-                }
-                .write(&mut stream)?;
+                eprintln!(
+                    "unsupported HDC command {} on channel {}",
+                    p.command, p.channel
+                );
+                forward::send(
+                    &writer,
+                    Packet {
+                        channel: p.channel,
+                        command: 9,
+                        body: b"\0Unsupported command in this HDC backend\0".to_vec(),
+                    },
+                )?;
+                forward::send(
+                    &writer,
+                    Packet {
+                        channel: p.channel,
+                        command: CLOSE,
+                        body: vec![1],
+                    },
+                )?;
             }
         }
     }

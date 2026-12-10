@@ -1,7 +1,8 @@
 # Independent HDC backend (prototype)
 
-`althdc-hdc` implements HDC TCP framing, host-key authentication, and command
-shells directly on the **outer HarmonyOS host**, not the Android/ANCO container.
+`althdc-hdc` implements HDC TCP framing, host-key authentication, command
+shells and narrowly scoped capture forwarding directly on the **outer HarmonyOS
+host**, not the Android/ANCO container.
 It is separate from the existing TLS ADB daemon; both can coexist.
 
 ## Build
@@ -56,16 +57,36 @@ shells over NetBird, and namespace identity matching PID 1. A loopback HDC
 forward was used only during initial protocol testing, not for the final
 NetBird connection.
 
-All 49 library tests pass on the actual device, including framing limits,
+All 52 library tests pass on the actual device, including framing limits,
 duplicate fields, varint overflow, pre-auth command rejection, and unknown
 host-key rejection. Android-target metadata checking also passes.
+
+## Capture forwarding
+
+The forward-slave protocol supports only the known SDK video endpoint:
+
+```sh
+hdc -t NETBIRD_IP:9711 fport tcp:LOCAL_PORT localabstract:scrcpy_grpc_socket
+```
+
+No arbitrary device nodes, filesystem sockets, TCP destinations or reverse
+listeners are accepted. Requests are processed only after host-key authentication.
+Channel/context IDs are checked, context/read-thread counts are bounded to 16
+per session, frames are serialized through one writer, and socket shutdown
+cancels a closed channel. Writes and connection setup are time-bounded.
+
+Verified with standard SDK HDC: capability check, activation, bidirectional gRPC
+stream transport, channel cleanup and a decodable 1256x2760 H.264 recording of
+the real Settings app over NetBird. `harmirror --video-hdc-target` uses this
+path. Initial SDK deployment still needs the system HDC file-transfer path;
+this is not a claim of fully wireless initialization.
 
 `harmony/run-hdc.sh` and `harmony/althdc-hdc.unit.json` are supervisor templates:
 the wrapper waits for `wt0`, then executes the unprivileged HDC backend. Do not
 enable this unit until the manually launched instance has been stopped.
 If NetBird recreates `wt0`, restart the HDC service to refresh interface binding.
 
-Still unsupported: interactive shell/PTY, file transfer, forwarding, app
+Still unsupported: interactive shell/PTY, file transfer, general forwarding, app
 installation, root services, hot key reload, mDNS/UDP discovery, and negotiated
 HDC TCP encryption. Unsupported commands are rejected. Command output is
 bounded to 1 MiB and execution to 20 seconds; stdout/stderr are collected, not
