@@ -46,9 +46,14 @@ but has not yet been validated end-to-end on the test device. Never bind to
 applications after the relay/freezer tests. Stopping and disabling the relay,
 then thawing the container cgroups, restored normal app use. These interventions
 were combined, so neither the relay nor manual freezing is isolated as the sole
-cause. The managed relay is now disabled on the phone. Do not enable it by
-default or manipulate freezer state automatically; application coexistence
-requires further investigation before unattended use.
+cause. A subsequent controlled test left freezer state untouched and started
+the relay alone: the user confirmed applications worked with ADB connected,
+including backgrounding and reopening them. Android 16 shell and 1 MiB
+push/pull also passed during that test. This supports using the transparent
+relay without freezer manipulation, but does not prove the original cause.
+The managed relay is currently running manually with boot enablement off.
+Do not manipulate freezer state automatically; long-term unattended coexistence
+and platform-driven suspend/resume still require further observation.
 
 The Mac ADB public key was appended to the container's existing `adb_keys`
 after backing it up; only container `adbd` was restarted. Authentication then
@@ -69,6 +74,13 @@ namespace, `/system/bin/pm`), then restored both original frozen states. The
 relay does **not** thaw or keep the container awake. Prefer opening an Android
 app to let the platform wake it normally.
 
-`run-container-adb.sh` discovers zygote at startup; the companion supervisor
-unit is a template, not enabled yet. Restart the relay after a full container
-restart so its target PID is refreshed.
+`run-container-adb.sh` waits for zygote without consuming the supervisor's crash
+budget, then executes the relay. The relay checks target command identity and
+network namespace once per second while idle. If the PID disappears or its
+namespace changes, it exits so `hsvc` restarts the wrapper and discovers the
+new container. It does not keep the container awake.
+
+If `adb` becomes offline while Android is idle, first open an actual Android
+app through Zhuoyitong, let the platform wake it, then reconnect ADB. Do not
+treat offline ADB as grounds to restart Android or thaw its cgroups. The
+supervisor's `running` status describes the relay process, not adbd readiness.

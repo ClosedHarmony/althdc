@@ -8,7 +8,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::process::CommandExt,
+        unix::{fs::MetadataExt, process::CommandExt},
     },
     process::{Command, Stdio},
     sync::{
@@ -88,10 +88,8 @@ fn worker(target: SocketAddr) -> Result<()> {
 
 fn namespace(pid: u32) -> Result<File> {
     let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))?;
-    let name = std::str::from_utf8(cmdline.split(|b| *b == 0).next().unwrap_or_default())?;
-    let name = name.rsplit('/').next().unwrap_or_default();
     ensure!(
-        matches!(name, "zygote64" | "zygote" | "adbd"),
+        container_command(&cmdline),
         "target PID must be container zygote/adbd"
     );
     let path = format!("/proc/{pid}/ns/net");
@@ -100,6 +98,52 @@ fn namespace(pid: u32) -> Result<File> {
         "target has host network namespace"
     );
     Ok(File::open(path)?)
+}
+
+fn container_command(cmdline: &[u8]) -> bool {
+    let Ok(name) = std::str::from_utf8(cmdline.split(|b| *b == 0).next().unwrap_or_default())
+    else {
+        return false;
+    };
+    matches!(
+        name.rsplit('/').next().unwrap_or_default(),
+        "zygote64" | "zygote" | "adbd"
+    )
+}
+
+fn namespace_identity(file: &File) -> Result<(u64, u64)> {
+    let info = file.metadata()?;
+    Ok((info.dev(), info.ino()))
+}
+
+fn verify_namespace(pid: u32, original: (u64, u64)) -> Result<File> {
+    let file = namespace(pid)?;
+    ensure!(
+        namespace_identity(&file)? == original,
+        "container network namespace changed; restart relay to rediscover it"
+    );
+    Ok(file)
+}
+
+fn ready(socket: &TcpListener) -> Result<bool> {
+    let mut descriptor = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let count = unsafe { libc::poll(&mut descriptor, 1, 1000) };
+    if count < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(error.into());
+    }
+    ensure!(
+        descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0,
+        "relay listener failed"
+    );
+    Ok(descriptor.revents & libc::POLLIN != 0)
 }
 
 fn run() -> Result<()> {
@@ -120,28 +164,32 @@ fn run() -> Result<()> {
     let address: SocketAddr = args[1].parse()?;
     let port: u16 = args[2].parse()?;
     ensure!(address.port() >= 1024 && port != 0, "invalid relay port");
-    let _ = namespace(pid)?;
+    let original = namespace_identity(&namespace(pid)?)?;
     let socket = listener(address)?;
+    socket.set_nonblocking(true)?;
     let target = SocketAddr::from(([127, 0, 0, 1], port));
     eprintln!(
         "container ADB relay {} -> container PID {pid}, {target}",
         socket.local_addr()?
     );
     let active = Arc::new(AtomicUsize::new(0));
-    for incoming in socket.incoming() {
-        let incoming = incoming?;
+    loop {
+        // Observe namespace lifecycle only. Never write freezer state or wake
+        // the Android container. Exit on replacement so hsvc rediscovers it.
+        let _ = verify_namespace(pid, original)?;
+        if !ready(&socket)? {
+            continue;
+        }
+        let incoming = match socket.accept() {
+            Ok((incoming, _)) => incoming,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let ns = verify_namespace(pid, original)?;
         if active.fetch_add(1, Ordering::AcqRel) >= 16 {
             active.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        let ns = match namespace(pid) {
-            Ok(ns) => ns,
-            Err(e) => {
-                active.fetch_sub(1, Ordering::AcqRel);
-                eprintln!("container namespace unavailable: {e}");
-                continue;
-            }
-        };
         let fd = incoming.as_raw_fd();
         let nsfd = ns.as_raw_fd();
         let mut command = Command::new(std::env::current_exe()?);
@@ -183,5 +231,31 @@ fn run() -> Result<()> {
             active.fetch_sub(1, Ordering::AcqRel);
         });
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_identity_uses_argv_not_comm() {
+        assert!(container_command(b"zygote64\0\0\0"));
+        assert!(container_command(
+            b"/apex/com.android.adbd/bin/adbd\0--root_seclabel=test\0"
+        ));
+        assert!(!container_command(b"main\0"));
+        assert!(!container_command(b"sh\0-c\0zygote64"));
+        assert!(!container_command(b"zygote64-malicious\0"));
+        assert!(!container_command(b"\xff\0"));
+    }
+    #[test]
+    fn listener_is_loopback_and_poll_is_passive() {
+        let socket = listener("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(socket.local_addr().unwrap().ip().is_loopback());
+        let _client = TcpStream::connect(socket.local_addr().unwrap()).unwrap();
+        assert!(ready(&socket).unwrap());
+    }
+    #[test]
+    fn rejects_non_overlay_listener() {
+        assert!(listener("0.0.0.0:5556".parse().unwrap()).is_err());
+    }
 }
