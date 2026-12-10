@@ -261,7 +261,9 @@ fn execute(command: &[u8]) -> Result<Vec<u8>> {
         .strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))
         .unwrap_or(command);
-    let mut child = Command::new("/bin/sh")
+    let parent = unsafe { libc::getpid() };
+    let mut process = Command::new("/bin/sh");
+    process
         .args(["-c", command])
         .env_clear()
         .env("PATH", "/bin:/system/bin")
@@ -269,8 +271,18 @@ fn execute(command: &[u8]) -> Result<Vec<u8>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    unsafe {
+        process.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
+                || libc::getppid() != parent
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = process.spawn()?;
     let read = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
             let mut out = vec![];
@@ -405,6 +417,15 @@ pub fn run(addr: SocketAddr, key_path: &str) -> Result<()> {
         listener
     };
     crate::unix::ksu::restrict_network(false)?;
+    if let Ok(parent) = std::env::var("HSVC_PARENT_PID") {
+        let parent: libc::pid_t = parent.parse()?;
+        ensure!(
+            parent > 1
+                && unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) } == 0
+                && unsafe { libc::getppid() } == parent,
+            "HDC supervisor exited"
+        );
+    }
     eprintln!(
         "HDC shell backend listening at {} as uid {}",
         listener.local_addr()?,
