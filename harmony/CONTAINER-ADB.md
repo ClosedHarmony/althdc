@@ -42,6 +42,14 @@ but has not yet been validated end-to-end on the test device. Never bind to
 
 ## Authorization and container sleep
 
+**Coexistence regression:** the user later reported immediate exits of Android
+applications after the relay/freezer tests. Stopping and disabling the relay,
+then thawing the container cgroups, restored normal app use. These interventions
+were combined, so neither the relay nor manual freezing is isolated as the sole
+cause. The managed relay is now disabled on the phone. Do not enable it by
+default or manipulate freezer state automatically; application coexistence
+requires further investigation before unattended use.
+
 The Mac ADB public key was appended to the container's existing `adb_keys`
 after backing it up; only container `adbd` was restarted. Authentication then
 succeeded. The private key stayed on the Mac.
