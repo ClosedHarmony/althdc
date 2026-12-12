@@ -18,6 +18,10 @@ use std::{
 pub type Writer = Arc<Mutex<TcpStream>>;
 const CAPTURE: &str = "localabstract:scrcpy_grpc_socket";
 
+fn permitted(name: &str) -> bool {
+    name == CAPTURE || name == "localabstract:uitest_socket"
+}
+
 pub fn send(writer: &Writer, packet: Packet) -> Result<()> {
     packet.write(
         &mut *writer
@@ -38,14 +42,15 @@ fn target(payload: &[u8]) -> Result<(u32, &str)> {
         .ok_or_else(|| anyhow::anyhow!("missing forward terminator"))?;
     let name = std::str::from_utf8(bytes)?;
     ensure!(
-        id != 0 && name == CAPTURE,
-        "only the SDK capture socket may be forwarded"
+        id != 0 && permitted(name),
+        "only SDK capture and input sockets may be forwarded"
     );
     Ok((id, name))
 }
 
-fn endpoint() -> Result<UnixStream> {
-    let (address, len) = crate::unix::network::unix_address(CAPTURE)?;
+fn endpoint(name: &str) -> Result<UnixStream> {
+    ensure!(permitted(name), "unapproved forwarding endpoint");
+    let (address, len) = crate::unix::network::unix_address(name)?;
     let fd = unsafe {
         libc::socket(
             libc::AF_UNIX,
@@ -152,7 +157,7 @@ impl Forwarding {
                 self.reply(channel, id, 2502, &[1])
             }
             2503 => {
-                let (id, _) = target(&packet.body)?;
+                let (id, name) = target(&packet.body)?;
                 ensure!(
                     self.sockets.len() < 16 && self.readers.load(Ordering::Acquire) < 16,
                     "too many HDC forwards"
@@ -161,7 +166,7 @@ impl Forwarding {
                     !self.sockets.contains_key(&(channel, id)),
                     "duplicate HDC forward context"
                 );
-                let socket = match endpoint() {
+                let socket = match endpoint(name) {
                     Ok(socket) => socket,
                     Err(_) => return self.reply(channel, id, 2506, &[]),
                 };
@@ -247,10 +252,12 @@ mod tests {
     #[test]
     fn capture_only() {
         assert_eq!(target(&request(CAPTURE)).unwrap(), (7, CAPTURE));
+        assert_eq!(target(&request("localabstract:uitest_socket")).unwrap(), (7,"localabstract:uitest_socket"));
         for name in [
             "tcp:5555",
             "localabstract:other",
             "localfilesystem:/data/secret",
+            "localabstract:harmirror_control_spoofed",
         ] {
             assert!(target(&request(name)).is_err());
         }

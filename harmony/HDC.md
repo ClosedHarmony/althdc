@@ -63,7 +63,8 @@ host-key rejection. Android-target metadata checking also passes.
 
 ## Capture forwarding
 
-The forward-slave protocol supports only the known SDK video endpoint:
+The forward-slave protocol supports only the known SDK capture/input endpoints
+`scrcpy_grpc_socket` and `uitest_socket`:
 
 ```sh
 hdc -t NETBIRD_IP:9711 fport tcp:LOCAL_PORT localabstract:scrcpy_grpc_socket
