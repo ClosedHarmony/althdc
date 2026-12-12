@@ -252,7 +252,10 @@ mod tests {
     #[test]
     fn capture_only() {
         assert_eq!(target(&request(CAPTURE)).unwrap(), (7, CAPTURE));
-        assert_eq!(target(&request("localabstract:uitest_socket")).unwrap(), (7,"localabstract:uitest_socket"));
+        assert_eq!(
+            target(&request("localabstract:uitest_socket")).unwrap(),
+            (7, "localabstract:uitest_socket")
+        );
         for name in [
             "tcp:5555",
             "localabstract:other",
