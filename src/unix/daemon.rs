@@ -1,13 +1,13 @@
 use super::{
     ipc::{self, Message, Request, ServiceStart},
-    ksu, mdns, network,
+    ksu, mdns, network, poll_timeout,
     socket::{self, Endpoint},
     store::Store,
 };
 use crate::config::{self, Backend, Control};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -24,9 +24,21 @@ use std::{
     time::{Duration, Instant},
 };
 static STOP: AtomicBool = AtomicBool::new(false);
+// Write end of the pipe that makes a stop signal visible to poll. A loop that
+// waits for events would otherwise miss a signal landing between its flag
+// check and the wait.
+static STOP_WAKE: AtomicI32 = AtomicI32::new(-1);
 extern "C" fn stop_signal(_: i32) {
     STOP.store(true, Ordering::Relaxed);
+    let fd = STOP_WAKE.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let _ = unsafe { libc::write(fd, b"x".as_ptr().cast(), 1) };
+    }
 }
+
+// Network changes are found by re-reading the interface list; this bounds
+// how long a new address or a removed interface goes unnoticed.
+const NETWORK_INTERVAL: Duration = Duration::from_secs(2);
 
 struct Bundle {
     endpoints: Vec<Endpoint>,
@@ -591,6 +603,8 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         libc::signal(libc::SIGTERM, stop_signal as *const () as usize);
         libc::signal(libc::SIGINT, stop_signal as *const () as usize);
     }
+    let (stop_read, stop_write) = super::wake_pipe()?;
+    STOP_WAKE.store(stop_write.as_raw_fd(), Ordering::Relaxed);
     let store = Store::open(path)?;
     let socket_path = path.join("control.sock");
     if socket_path.exists() {
@@ -629,6 +643,11 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
     while !d.quit && !STOP.load(Ordering::Relaxed) {
         if let Ok((mut socket, _)) = control.accept() {
             let result = (|| -> Result<Value> {
+                // The accepted socket inherits non-blocking from the listener,
+                // while the bounded reads below need a blocking one. The loop
+                // wakes as soon as the connection is queued, which can be
+                // before the client has written its request.
+                socket.set_nonblocking(false)?;
                 ensure!(
                     test || ipc::peer_uid(socket.as_raw_fd())? == 0,
                     "root required"
@@ -696,6 +715,9 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
         }
         d.services.retain_mut(|s| {
             if s.close_at.is_some_and(|t| Instant::now() >= t) {
+                // The deadline has done its job; a child that outlives SIGTERM
+                // is reaped at the next wake instead of being polled.
+                s.close_at = None;
                 s.stop();
             }
             s.child.try_wait().ok().flatten().is_none()
@@ -751,7 +773,7 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
                         {
                             d.stop("error", &format!("Cannot start vsock: {error:#}"));
                         }
-                    } else if network_check.elapsed() >= Duration::from_secs(2)
+                    } else if network_check.elapsed() >= NETWORK_INTERVAL
                         && Instant::now() >= d.retry_at
                     {
                         network_check = Instant::now();
@@ -790,6 +812,33 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
                 }
             }
         }
+        // IPC and CLI requests wake immediately. Otherwise the loop sleeps
+        // until the next deadline it actually has: the periodic network
+        // check, pairing expiry, service close times and error back-off.
+        let mut deadlines = vec![];
+        if !test && !ksu::standalone() {
+            // Android debugging-state checks keep their original cadence.
+            deadlines.push(Instant::now() + Duration::from_millis(50));
+            deadlines.push(property_check + Duration::from_millis(250));
+        }
+        if let Some(window) = &d.window {
+            deadlines.push(window.expires);
+        }
+        deadlines.extend(d.services.iter().filter_map(|s| s.close_at));
+        if d.store.config.enabled {
+            if d.store.config.backend == Backend::Vsock {
+                if d.bundle.is_none() {
+                    deadlines.push(d.retry_at);
+                }
+            } else {
+                let next_check = network_check + NETWORK_INTERVAL;
+                deadlines.push(if d.retry_at > next_check {
+                    d.retry_at
+                } else {
+                    next_check
+                });
+            }
+        }
         let mut ready = [
             libc::pollfd {
                 fd: control.as_raw_fd(),
@@ -801,11 +850,18 @@ pub fn run(path: &Path, test: bool) -> Result<()> {
                 events: libc::POLLIN,
                 revents: 0,
             },
+            libc::pollfd {
+                fd: stop_read.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
-        // IPC and CLI requests wake immediately; the timeout bounds property,
-        // configuration and service-lifetime checks while otherwise idle.
         unsafe {
-            libc::poll(ready.as_mut_ptr(), ready.len() as _, 50);
+            libc::poll(
+                ready.as_mut_ptr(),
+                ready.len() as _,
+                poll_timeout(deadlines),
+            );
         }
     }
     d.stop("disabled", "Service stopped");

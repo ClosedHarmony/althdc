@@ -9,6 +9,7 @@ use crate::{config::MAX_TRANSPORTS, pairing};
 use anyhow::{Result, bail, ensure};
 use std::{
     collections::HashMap,
+    io,
     net::{Shutdown, UdpSocket},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{
@@ -20,6 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
+
+// A transport must authenticate, and one pairing attempt must finish, within
+// these bounds. They are both the stop condition and the wait deadline.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 type Answer = (bool, String, Vec<OwnedFd>);
 struct Shared {
@@ -127,6 +133,30 @@ impl Drop for PairWindow {
     }
 }
 
+/// Worker threads report their exit through a pipe, so the loop can block in
+/// poll until something happens instead of reaping on a fixed interval.
+#[derive(Clone)]
+struct Wake(Arc<OwnedFd>);
+
+impl Wake {
+    fn pipe() -> Result<(OwnedFd, Self)> {
+        let (read, write) = super::wake_pipe()?;
+        Ok((read, Self(Arc::new(write))))
+    }
+
+    fn signal(&self) {
+        let _ = unsafe { libc::write(self.0.as_raw_fd(), b"x".as_ptr().cast(), 1) };
+    }
+}
+
+struct Notify(Wake);
+
+impl Drop for Notify {
+    fn drop(&mut self) {
+        self.0.signal();
+    }
+}
+
 pub fn run() -> Result<()> {
     ksu::child_setup()?;
     let fd = unsafe { OwnedFd::from_raw_fd(3) };
@@ -167,20 +197,94 @@ pub fn run() -> Result<()> {
     let mut next = 1u64;
     let mut pair: Option<PairWindow> = None;
     ipc::send(broker.0.fd.as_raw_fd(), &Message::Ready, &[])?;
+    let (wake_read, wake) = Wake::pipe()?;
+    let mut wake_buffer = [0u8; 256];
     loop {
-        let mut pfd = libc::pollfd {
-            fd: broker.0.fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
+        // One poll covers every event this loop reacts to: supervisor IPC,
+        // thread exits, mDNS, connection listeners and pairing listeners.
+        // A descriptor we deliberately do not service yet is left out, since
+        // a ready descriptor that stays pending would end every wait at once.
+        let mut fds = vec![
+            libc::pollfd {
+                fd: broker.0.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: wake_read.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let mdns_first = fds.len();
+        for socket in &publisher.sockets {
+            fds.push(libc::pollfd {
+                fd: socket.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        let mdns_last = fds.len();
+        let accepting = connections.len() < MAX_TRANSPORTS;
+        if accepting {
+            for listener in &listeners {
+                fds.push(libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+        }
+        let pair_open = pair.as_ref().is_some_and(|w| w.active.is_none());
+        if pair_open && let Some(window) = &pair {
+            for listener in &window.listeners {
+                fds.push(libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
+        }
+        let mut deadlines = vec![publisher.deadline()];
+        if let Some(window) = &pair
+            && let Some(active) = &window.active
+        {
+            deadlines.push(active.started + PAIR_TIMEOUT);
+        }
+        {
+            let peers = broker.0.peers.lock().unwrap();
+            for (id, running) in &connections {
+                if !peers.contains_key(id) {
+                    deadlines.push(running.started + AUTH_TIMEOUT);
+                }
+            }
+        }
+        let n = unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as _,
+                super::poll_timeout(deadlines),
+            )
         };
-        let n = unsafe { libc::poll(&mut pfd, 1, 10) };
         if n < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+            continue;
+        }
+        if fds[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             break;
         }
-        if pfd.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            break;
+        // A listener that reported an error can never accept again, and one
+        // that stays ready would end every wait at once: the supervisor
+        // rebuilds the listeners from the current interfaces.
+        if fds[mdns_last..]
+            .iter()
+            .any(|fd| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
+        {
+            bail!("network listener failed");
         }
-        if pfd.revents & libc::POLLIN != 0 {
+        if fds[0].revents & libc::POLLIN != 0 {
             let Ok((message, fds)) = ipc::receive::<Message>(broker.0.fd.as_raw_fd()) else {
                 break;
             };
@@ -234,6 +338,26 @@ pub fn run() -> Result<()> {
                 _ => bail!("unexpected supervisor message"),
             }
         }
+        if fds[1].revents & libc::POLLIN != 0 {
+            while unsafe {
+                libc::read(
+                    wake_read.as_raw_fd(),
+                    wake_buffer.as_mut_ptr().cast(),
+                    wake_buffer.len(),
+                )
+            } > 0
+            {}
+        }
+        let failed: Vec<_> = fds[mdns_first..mdns_last]
+            .iter()
+            .enumerate()
+            .filter(|(_, fd)| fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0)
+            .map(|(index, _)| index)
+            .collect();
+        publisher.prune(&failed);
+        let mdns_ready = fds[mdns_first..mdns_last]
+            .iter()
+            .any(|fd| fd.revents & libc::POLLIN != 0);
         // Reap every exit path, including a failed/timed-out authentication
         // reply after the supervisor has already registered the connection.
         for (id, _) in connections.extract_if(|_, r| r.handle.is_finished()) {
@@ -242,7 +366,7 @@ pub fn run() -> Result<()> {
         {
             let peers = broker.0.peers.lock().unwrap();
             for (id, r) in &connections {
-                if r.started.elapsed() > Duration::from_secs(10) && !peers.contains_key(id) {
+                if r.started.elapsed() > AUTH_TIMEOUT && !peers.contains_key(id) {
                     r.stop();
                 }
             }
@@ -263,7 +387,9 @@ pub fn run() -> Result<()> {
                     .checked_add(1)
                     .ok_or_else(|| anyhow::anyhow!("transport IDs exhausted"))?;
                 let allowed: Vec<_> = hosts.iter().map(|h| h.fingerprint.clone()).collect();
+                let notify = wake.clone();
                 let handle = thread::spawn(move || {
+                    let _notify = Notify(notify);
                     if let Err(error) =
                         transport::run(socket, &identity, &allowed, banner, b, id, signal)
                         && test
@@ -284,7 +410,7 @@ pub fn run() -> Result<()> {
         }
         if let Some(window) = &mut pair {
             if let Some(active) = &window.active
-                && active.started.elapsed() > Duration::from_secs(20)
+                && active.started.elapsed() > PAIR_TIMEOUT
             {
                 active.stop();
             }
@@ -303,7 +429,9 @@ pub fn run() -> Result<()> {
                         let epoch = window.epoch;
                         let identity = identity.clone();
                         let b = broker.clone();
+                        let notify = wake.clone();
                         let handle = thread::spawn(move || {
+                            let _notify = Notify(notify);
                             if pairing::pair_with_commit(socket, &identity, &code, |key| {
                                 b.call(Request::PairResult {
                                     epoch,
@@ -327,7 +455,11 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        publisher.tick();
+        // Only queries and the announcement deadline need the mDNS pass; an
+        // otherwise idle loop has just slept in poll.
+        if mdns_ready || publisher.due() {
+            publisher.tick();
+        }
     }
     drop(pair);
     for running in connections.values() {

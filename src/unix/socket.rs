@@ -149,6 +149,12 @@ impl Listener {
     }
 }
 
+impl AsRawFd for Listener {
+    fn as_raw_fd(&self) -> RawFd {
+        self.socket.as_raw_fd()
+    }
+}
+
 pub struct Stream {
     socket: Socket,
     backend: Backend,

@@ -20,6 +20,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Earliest stream-open or stream-close expiry. With none pending the
+/// connection has nothing of its own to wake for and may block until a peer,
+/// a service, or the supervisor acts.
+fn stream_deadline(streams: &BTreeMap<u32, Stream>) -> Option<Instant> {
+    streams
+        .values()
+        .filter_map(|s| {
+            s.opening
+                .map(|t| t + OPEN_TIMEOUT)
+                .into_iter()
+                .chain(s.closing.map(|t| t + CLOSE_TIMEOUT))
+                .min()
+        })
+        .min()
+}
+
 struct ServiceSocket {
     socket: UnixStream,
     owner: Option<(Broker, u64, u32)>,
@@ -246,9 +265,11 @@ impl Connection {
                 });
             }
         }
-        // Network and service readiness wake immediately. A bounded timeout
-        // handles pending stream-open / close deadlines even with no traffic.
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 100) } < 0 {
+        // Network and service readiness wake immediately. The wait ends at
+        // the nearest pending stream-open / close deadline, so an idle
+        // connection costs no periodic wake-ups.
+        let timeout = super::poll_timeout(stream_deadline(&self.streams));
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error);
@@ -425,9 +446,7 @@ impl Connection {
         let mut closed = vec![];
         let mut work = false;
         for (&id, s) in &mut self.streams {
-            if s.opening
-                .is_some_and(|t| t.elapsed() > Duration::from_secs(10))
-            {
+            if s.opening.is_some_and(|t| t.elapsed() > OPEN_TIMEOUT) {
                 closed.push(id);
                 continue;
             }
@@ -445,7 +464,7 @@ impl Connection {
             // exec-in can send CLSE immediately after its last WRTE. Drain that
             // write to the service before delivering EOF or terminating it.
             if let Some(t) = s.closing {
-                if s.pending.is_empty() || t.elapsed() > Duration::from_secs(1) {
+                if s.pending.is_empty() || t.elapsed() > CLOSE_TIMEOUT {
                     closed.push(id);
                 }
                 continue;
@@ -610,6 +629,7 @@ pub fn validate_endpoint(spec: &str, zero: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::poll_timeout;
     use super::*;
 
     fn stream(source: Source) -> Stream {
@@ -622,6 +642,38 @@ mod tests {
             opening: None,
             closing: None,
         }
+    }
+
+    #[test]
+    fn idle_connection_waits_only_for_its_own_stream_deadlines() {
+        let mut streams = BTreeMap::new();
+        assert_eq!(stream_deadline(&streams), None);
+        assert_eq!(poll_timeout(stream_deadline(&streams)), -1);
+        let mut opening = stream(Source::Bytes(Cursor::new(vec![])));
+        opening.opening = Some(Instant::now());
+        streams.insert(1, opening);
+        let remaining = stream_deadline(&streams).unwrap() - Instant::now();
+        assert!(remaining <= OPEN_TIMEOUT && remaining > OPEN_TIMEOUT - Duration::from_secs(1));
+        let mut closing = stream(Source::Bytes(Cursor::new(vec![])));
+        closing.closing = Some(Instant::now());
+        streams.insert(2, closing);
+        let remaining = stream_deadline(&streams).unwrap() - Instant::now();
+        assert!(
+            remaining <= CLOSE_TIMEOUT,
+            "close deadline not covered: {remaining:?}"
+        );
+        assert!(poll_timeout(stream_deadline(&streams)) > 0);
+        // A stream the peer closed before acknowledging its open has both
+        // timers, and the earlier one must win.
+        let mut both = stream(Source::Bytes(Cursor::new(vec![])));
+        both.opening = Some(Instant::now());
+        both.closing = Some(Instant::now());
+        streams.insert(3, both);
+        let remaining = stream_deadline(&streams).unwrap() - Instant::now();
+        assert!(
+            remaining <= CLOSE_TIMEOUT,
+            "open deadline shadowed the close deadline: {remaining:?}"
+        );
     }
 
     #[test]

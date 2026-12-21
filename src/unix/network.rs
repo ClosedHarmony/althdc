@@ -9,6 +9,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr, TcpListener},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
+    sync::Mutex,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +85,27 @@ fn classify(name: &str) -> (bool, bool) {
     )
 }
 
+// An interface keeps its traits for as long as its index exists, so the
+// periodic endpoint refresh re-reads sysfs only for interfaces that are new.
+static CLASSIFIED: Mutex<BTreeMap<(String, u32), (bool, bool)>> = Mutex::new(BTreeMap::new());
+
+fn cached_classify(
+    cache: &mut BTreeMap<(String, u32), (bool, bool)>,
+    name: &str,
+    index: u32,
+    classify: impl Fn(&str) -> (bool, bool),
+) -> (bool, bool) {
+    *cache
+        .entry((name.to_owned(), index))
+        .or_insert_with(|| classify(name))
+}
+
+fn classify_cached(name: &str, index: u32, seen: &mut Vec<(String, u32)>) -> (bool, bool) {
+    let mut cache = CLASSIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    seen.push((name.to_owned(), index));
+    cached_classify(&mut cache, name, index, classify)
+}
+
 pub fn is_lan_interface(name: &str) -> bool {
     classify(name).1
 }
@@ -115,6 +137,7 @@ fn enumerate_ipv4(test: bool) -> Result<Vec<(Endpoint, bool, bool)>> {
     let _guard = Guard(first);
     let mut p = first;
     let mut result = vec![];
+    let mut seen = vec![];
     while !p.is_null() {
         let entry = unsafe { &*p };
         p = entry.ifa_next;
@@ -141,7 +164,7 @@ fn enumerate_ipv4(test: bool) -> Result<Vec<(Endpoint, bool, bool)>> {
         }
         let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
         if index != 0 {
-            let (wifi, lan) = classify(&name);
+            let (wifi, lan) = classify_cached(&name, index, &mut seen);
             result.push((
                 Endpoint {
                     interface: name,
@@ -154,6 +177,12 @@ fn enumerate_ipv4(test: bool) -> Result<Vec<(Endpoint, bool, bool)>> {
             ));
         }
     }
+    // Entries absent from this enumeration belong to interfaces that went
+    // away. Their indexes are not reused until they are dropped here.
+    CLASSIFIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|key, _| seen.contains(key));
     Ok(result)
 }
 
@@ -336,6 +365,40 @@ pub fn reverse_listener(spec: &str) -> Result<(OwnedFd, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interface_traits_are_read_once_per_interface_index() {
+        let mut cache = BTreeMap::new();
+        let reads = std::cell::Cell::new(0);
+        let classify = |name: &str| {
+            reads.set(reads.get() + 1);
+            (name.starts_with("wlan"), true)
+        };
+        assert_eq!(
+            cached_classify(&mut cache, "wlan0", 7, classify),
+            (true, true)
+        );
+        assert_eq!(
+            cached_classify(&mut cache, "wlan0", 7, classify),
+            (true, true)
+        );
+        assert_eq!(
+            reads.get(),
+            1,
+            "an unchanged interface was classified again"
+        );
+        // A recreated interface gets a new index and must be looked up again.
+        assert_eq!(
+            cached_classify(&mut cache, "wlan0", 8, classify),
+            (true, true)
+        );
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            cached_classify(&mut cache, "rmnet_data0", 9, classify),
+            (false, true)
+        );
+        cache.retain(|key, _| key.1 != 7);
+        assert_eq!(cache.len(), 2, "a removed interface stayed cached");
+    }
     #[test]
     fn interface_policy() {
         assert!(is_wifi("wlan0", false, true));

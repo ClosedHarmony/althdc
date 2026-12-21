@@ -10,6 +10,7 @@ use std::{
 
 pub const CONNECT: &str = "_adb-tls-connect._tcp.local";
 pub const PAIR: &str = "_adb-tls-pairing._tcp.local";
+const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(60);
 
 fn bind_socket(ep: &Endpoint) -> Result<UdpSocket> {
     let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 5353));
@@ -205,7 +206,7 @@ impl Mdns {
     }
 
     pub fn tick(&mut self) {
-        if self.last.elapsed() >= Duration::from_secs(60) {
+        if self.due() {
             self.announce(120);
         }
         let mut buffer = [0; 9000];
@@ -224,6 +225,27 @@ impl Mdns {
         if reply && self.last_reply.elapsed() >= Duration::from_millis(250) {
             self.announce(120);
             self.last_reply = Instant::now();
+        }
+    }
+
+    /// When the next unsolicited announcement is due.
+    pub fn deadline(&self) -> Instant {
+        self.last + ANNOUNCE_INTERVAL
+    }
+
+    pub fn due(&self) -> bool {
+        Instant::now() >= self.deadline()
+    }
+
+    /// Drop sockets whose interface reported an error, descending so later
+    /// indices stay valid. A failed descriptor would otherwise make every
+    /// poll return at once.
+    pub fn prune(&mut self, failed: &[usize]) {
+        for &index in failed.iter().rev() {
+            if index < self.sockets.len() && index < self.specs.len() {
+                self.sockets.remove(index);
+                self.specs.remove(index);
+            }
         }
     }
 }
@@ -284,5 +306,35 @@ mod tests {
         let (specs, sockets) = sockets(&[ep], false);
         assert!(specs.is_empty());
         assert!(sockets.is_empty());
+    }
+
+    #[test]
+    fn failed_sockets_are_pruned_and_announcing_reschedules() {
+        let sockets: Vec<UdpSocket> = (0..3)
+            .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let specs: Vec<Endpoint> = sockets
+            .iter()
+            .map(|socket| Endpoint {
+                interface: "lo".into(),
+                index: 1,
+                address: Ipv4Addr::LOCALHOST,
+                port: socket.local_addr().unwrap().port(),
+            })
+            .collect();
+        let ports: Vec<_> = specs.iter().map(|ep| ep.port).collect();
+        let mut publisher = Mdns::new(sockets, specs, vec![], "altdb-test".into());
+        assert!(
+            publisher.due(),
+            "a new publisher announces on its first tick"
+        );
+        publisher.prune(&[0, 2]);
+        assert_eq!(publisher.sockets.len(), 1);
+        assert_eq!(publisher.specs.len(), 1);
+        assert_eq!(publisher.specs[0].port, ports[1]);
+        publisher.prune(&[0, 2, 9]);
+        publisher.announce(120);
+        assert!(!publisher.due());
+        assert!(publisher.deadline() > Instant::now());
     }
 }

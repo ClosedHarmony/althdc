@@ -111,16 +111,12 @@ pub fn send<T: Serialize>(socket: RawFd, message: &T, fds: &[RawFd]) -> Result<(
             "too many IPC descriptors"
         );
         msg.msg_control = ancillary.as_mut_ptr().cast();
-        msg.msg_controllen = len
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("IPC control buffer too large"))?;
+        msg.msg_controllen = controllen(len)?;
         unsafe {
             let c = libc::CMSG_FIRSTHDR(&msg);
             (*c).cmsg_level = libc::SOL_SOCKET;
             (*c).cmsg_type = libc::SCM_RIGHTS;
-            (*c).cmsg_len = libc::CMSG_LEN(mem::size_of_val(fds) as u32)
-                .try_into()
-                .map_err(|_| anyhow::anyhow!("IPC control length overflow"))?;
+            (*c).cmsg_len = widen(libc::CMSG_LEN(mem::size_of_val(fds) as u32))?;
             std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast(), fds.len());
         }
     }
@@ -130,6 +126,16 @@ pub fn send<T: Serialize>(socket: RawFd, message: &T, fds: &[RawFd]) -> Result<(
     }
     ensure!(n as usize == body.len(), "short IPC send");
     Ok(())
+}
+
+/// Control-message field widths differ between bionic and musl: the value
+/// goes through `TryFrom` and stays checked on whichever side can overflow.
+fn controllen<T: TryFrom<usize>>(value: usize) -> Result<T> {
+    T::try_from(value).map_err(|_| anyhow::anyhow!("IPC control buffer too large"))
+}
+
+fn widen<T: TryFrom<u32>>(value: u32) -> Result<T> {
+    T::try_from(value).map_err(|_| anyhow::anyhow!("IPC control length overflow"))
 }
 
 pub fn receive<T: DeserializeOwned>(socket: RawFd) -> Result<(T, Vec<OwnedFd>)> {
@@ -143,9 +149,7 @@ pub fn receive<T: DeserializeOwned>(socket: RawFd) -> Result<(T, Vec<OwnedFd>)> 
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = ancillary.as_mut_ptr().cast();
-    msg.msg_controllen = mem::size_of_val(&ancillary)
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("IPC control buffer too large"))?;
+    msg.msg_controllen = controllen(mem::size_of_val(&ancillary))?;
     let n = unsafe { libc::recvmsg(socket, &mut msg, libc::MSG_CMSG_CLOEXEC) };
     if n < 0 {
         return Err(io::Error::last_os_error().into());

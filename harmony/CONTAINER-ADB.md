@@ -51,9 +51,11 @@ the relay alone: the user confirmed applications worked with ADB connected,
 including backgrounding and reopening them. Android 16 shell and 1 MiB
 push/pull also passed during that test. This supports using the transparent
 relay without freezer manipulation, but does not prove the original cause.
-The managed relay is currently running manually with boot enablement off.
-Do not manipulate freezer state automatically; long-term unattended coexistence
-and platform-driven suspend/resume still require further observation.
+At the user's request the managed relay is boot-enabled since 2026-12-22; the
+wrapper waits for `zygote64` and consumes no crash budget while Android is
+closed. Do not manipulate freezer state automatically; long-term unattended
+coexistence and platform-driven suspend/resume still require further
+observation.
 
 The Mac ADB public key was appended to the container's existing `adb_keys`
 after backing it up; only container `adbd` was restarted. Authentication then
