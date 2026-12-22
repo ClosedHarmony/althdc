@@ -39,10 +39,10 @@ hdc -t NETBIRD_IP:9711 shell 'id; uname -a'
 The wrapper waits for the NetBird `wt0` interface before enabling TCP mode.
 `hdcd` owns the listener lifecycle. If NetBird is recreated, restart the
 wrapper service to apply the same fixed port after the interface returns.
-On the verified device, native `hdcd` binds `0.0.0.0`, so waiting for `wt0` does
-not restrict inbound traffic to that interface. HDC authentication remains
-required. An interface-only boundary would require a device firewall rule or a
-native `hdcd` change.
+Native `hdcd` binds `0.0.0.0` on this device, so the wrapper also installs an
+idempotent firewall rule that accepts TCP 9711 only on `wt0` and drops the same
+port on every other input interface. HDC authentication remains controlled by
+the native daemon.
 
 ## Verified on the target device
 
@@ -55,10 +55,26 @@ With SDK HDC 3.2.0f over NetBird, native TCP mode was verified for
 - `uitest screenCap`
 - `uitest dumpLayout`
 - native HDC port forwarding
+- reverse port forwarding
+- `hilog -x`
+- mDNS discovery command startup
 
 The same device and host completed these operations through USB HDC. Both
 transports now use the same `hdcd` implementation, authentication state and
 command dispatch path.
+
+The target has no `stty` executable, so terminal resize could not be exercised
+through a device shell command. No HAP package was present in the workspace, so
+install was compared with the same invalid-package input over USB and network,
+and both returned the same package-not-found error. `jpid` returned no
+debuggable process on this idle device. mDNS returned zero discovered devices,
+which is expected because the endpoint is on NetBird rather than a LAN
+broadcast domain.
+
+This development image reports `const.hdc.secure=0` and rejects changing that
+read-only parameter. Native `hdcd` therefore follows the image's official
+development-mode authentication behavior. The wrapper does not set an auth
+bypass and cannot strengthen a read-only system security parameter.
 
 ## Legacy Rust backend
 

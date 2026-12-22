@@ -8,6 +8,10 @@ case "$PORT" in ''|*[!0-9]*) echo "invalid HDC port" >&2; exit 1 ;; esac
 attempts=0
 while [ "$attempts" -lt 60 ]; do
   if ip -4 -o addr show dev wt0 2>/dev/null | grep -q ' inet '; then
+    iptables -C INPUT -i wt0 -p tcp --dport "$PORT" -j ACCEPT 2>/dev/null \
+      || iptables -I INPUT 1 -i wt0 -p tcp --dport "$PORT" -j ACCEPT
+    iptables -C INPUT ! -i wt0 -p tcp --dport "$PORT" -j DROP 2>/dev/null \
+      || iptables -I INPUT 2 ! -i wt0 -p tcp --dport "$PORT" -j DROP
     param set persist.hdc.port "$PORT"
     param set persist.hdc.mode tcp
     exec /bin/sh -c 'while :; do sleep 3600; done'
