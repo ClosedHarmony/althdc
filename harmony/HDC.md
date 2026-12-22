@@ -39,6 +39,10 @@ hdc -t NETBIRD_IP:9711 shell 'id; uname -a'
 The wrapper waits for the NetBird `wt0` interface before enabling TCP mode.
 `hdcd` owns the listener lifecycle. If NetBird is recreated, restart the
 wrapper service to apply the same fixed port after the interface returns.
+On the verified device, native `hdcd` binds `0.0.0.0`, so waiting for `wt0` does
+not restrict inbound traffic to that interface. HDC authentication remains
+required. An interface-only boundary would require a device firewall rule or a
+native `hdcd` change.
 
 ## Verified on the target device
 
