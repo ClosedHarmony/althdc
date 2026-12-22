@@ -25,8 +25,9 @@ Output: `target/aarch64-unknown-linux-ohos/release/althdc-hdc`.
   cannot accidentally be reached through the physical Wi-Fi interface.
 - HDC is not itself TLS-encrypted in this prototype. Use the encrypted NetBird
   overlay for non-loopback connections; never expose it directly on the LAN.
-- The process binds its listener as root, then drops to UID 2000, clears
-  capabilities, and sets `no_new_privs`. It cannot provide root shells yet.
+- Shell mode binds its listener as root, then drops to UID 2000, clears
+  capabilities, and sets `no_new_privs`. Explicit `--root` mode keeps the
+  authenticated HDC service and its command shells at UID 0.
 
 The SDK's `hdc keygen` can produce a legacy encoded `.pub` file. If necessary,
 export the matching PEM public key with `openssl pkey -in PRIVATE_KEY -pubout`.
@@ -39,6 +40,21 @@ RSA-PSS authentication. Back up an existing host key before changing its format.
 /data/local/althdc/bin/althdc-hdc \
   NETBIRD_IP:9711 /data/local/althdc/hdc/authorized.pub
 ```
+
+The direct command above starts the shell-mode backend. To expose root shells
+through this authenticated, pre-authorized HDC endpoint, enable the explicit
+root deployment mode:
+
+```sh
+/data/local/althdc/bin/althdc-hdc \
+  NETBIRD_IP:9711 /data/local/althdc/hdc/authorized.pub --root
+```
+
+The managed `althdc-hdc` unit enables this mode with
+`ALTHDC_HDC_ROOT=true`. Only hosts whose PEM key is already authorized can
+authenticate. The root choice applies to every command shell on that
+endpoint, so keep the listener on the encrypted NetBird interface and treat
+the authorized key as a root credential.
 
 Host:
 
@@ -88,7 +104,7 @@ enable this unit until the manually launched instance has been stopped.
 If NetBird recreates `wt0`, restart the HDC service to refresh interface binding.
 
 Still unsupported: interactive shell/PTY, file transfer, general forwarding, app
-installation, root services, hot key reload, mDNS/UDP discovery, and negotiated
+installation, hot key reload, mDNS/UDP discovery, and negotiated
 HDC TCP encryption. Unsupported commands are rejected. Command output is
 bounded to 1 MiB and execution to 20 seconds; stdout/stderr are collected, not
 streamed. This is a development backend, not a complete replacement for hdcd.

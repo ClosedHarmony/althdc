@@ -397,8 +397,11 @@ fn session(mut stream: TcpStream, pem: &[u8]) -> Result<()> {
     }
 }
 
-/// Run an HDC listener as an unprivileged shell user after loading its pinned key.
-pub fn run(addr: SocketAddr, key_path: &str) -> Result<()> {
+/// Run an HDC listener after loading its pinned key.
+///
+/// Root mode is an explicit deployment choice. The default keeps the network
+/// HDC process and its command shells at the normal shell identity.
+pub fn run(addr: SocketAddr, key_path: &str, root: bool) -> Result<()> {
     ensure!(
         crate::unix::ksu::standalone(),
         "HDC backend requires native OHOS build"
@@ -438,7 +441,9 @@ pub fn run(addr: SocketAddr, key_path: &str) -> Result<()> {
         listener.set_nonblocking(false)?;
         listener
     };
-    crate::unix::ksu::restrict_network(false)?;
+    if !root {
+        crate::unix::ksu::restrict_network(false)?;
+    }
     if let Ok(parent) = std::env::var("HSVC_PARENT_PID") {
         let parent: libc::pid_t = parent.parse()?;
         ensure!(
@@ -449,7 +454,8 @@ pub fn run(addr: SocketAddr, key_path: &str) -> Result<()> {
         );
     }
     eprintln!(
-        "HDC shell backend listening at {} as uid {}",
+        "HDC {} backend listening at {} as uid {}",
+        if root { "root" } else { "shell" },
         listener.local_addr()?,
         unsafe { libc::geteuid() }
     );
