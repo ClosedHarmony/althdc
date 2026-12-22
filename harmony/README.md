@@ -1,6 +1,6 @@
 # HarmonyOS root deployment
 
-For the independent **HDC wire-protocol backend**, see [HDC.md](HDC.md).
+For the **native HDC network deployment**, see [HDC.md](HDC.md).
 For a distinct ADB endpoint into the **Android container**, see
 [CONTAINER-ADB.md](CONTAINER-ADB.md).
 The commands below describe the existing ADB/TLS backend.
@@ -27,7 +27,8 @@ hdc shell 'ALTHDC_DIR=/data/local/althdc \
 
 The existing TLS pairing and standard `adb pair` / `adb connect` protocol are
 kept. This is **ADB, not HDC**: the fork name does not imply HDC wire-protocol
-compatibility. The independent daemon does not use or alter system `hdcd`.
+compatibility. Network HDC uses the system `hdcd` so it remains behaviorally
+identical to USB HDC.
 
 The OHOS build selects the standalone platform at compile time. Its supervisor
 requires root, the network worker drops to UID 2000 with no capabilities and
