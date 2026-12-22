@@ -36,7 +36,7 @@ hdc tconn NETBIRD_IP:9711
 hdc -t NETBIRD_IP:9711 shell 'id; uname -a'
 ```
 
-The wrapper waits for the NetBird `wt0` interface before enabling TCP mode.
+The wrapper waits for a configured interface before enabling TCP mode.
 `hdcd` owns the listener lifecycle. If NetBird is recreated, restart the
 wrapper service to apply the same fixed port after the interface returns.
 Native `hdcd` binds `0.0.0.0` on this device, so the wrapper also installs an
@@ -48,12 +48,20 @@ To allow a private Wi-Fi subnet as well, set the unit environment to a
 comma-separated allowlist. An optional `@CIDR` limits the source range.
 
 ```json
-"ALTHDC_HDC_ALLOWED": "wt0,wlan0@192.168.3.0/24"
+"ALTHDC_HDC_CONFIG": "/data/local/althdc/hdc-allow.conf"
 ```
 
-Keep the CIDR specific to a trusted network. Do not use `wlan0` by itself on a
-public or shared network. The firewall chain is rebuilt on every wrapper start,
-so removing an entry removes its previous rule.
+Edit `harmony/hdc-allow.conf` to change the allowlist. `wifi_bssid` binds the rule
+to one physical access point. The wrapper
+reads the current SSID and BSSID from the device Wi-Fi configuration before
+adding the rule. If the phone associates with another AP, the rule is omitted
+and NetBird remains the only allowed path. Keep the CIDR specific to a trusted
+network. Do not use `wlan0` without a BSSID. The wrapper checks the network state
+every 30 seconds by default and rebuilds the firewall chain only when the
+allowlist, interface address, or associated BSSID changes. Leaving A919 removes
+the Wi-Fi rule and reconnecting to the same BSSID restores it automatically.
+Set `ALTHDC_HDC_CHECK_INTERVAL` to change the interval when a faster response is
+needed.
 
 ## Verified on the target device
 

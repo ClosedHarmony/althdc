@@ -4,7 +4,10 @@
   "environment": {
     "ALTHDC_DIR": "/data/local/althdc",
     "ALTHDC_HDC_PORT": "9711",
-    "ALTHDC_HDC_ALLOWED": "wt0"
+    "ALTHDC_HDC_CONFIG": "/data/local/althdc/hdc-allow.conf",
+    "ALTHDC_HDC_ALLOWED": "wt0,wlan0",
+    "ALTHDC_HDC_WIFI_CIDR": "192.168.110.0/24",
+    "ALTHDC_HDC_WIFI_BSSID": "c6:b2:5b:8c:d9:3e"
   },
   "restart": true,
   "max_restarts": 10,
