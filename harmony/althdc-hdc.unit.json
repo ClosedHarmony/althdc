@@ -3,7 +3,8 @@
   "directory": "/data/local/althdc",
   "environment": {
     "ALTHDC_DIR": "/data/local/althdc",
-    "ALTHDC_HDC_PORT": "9711"
+    "ALTHDC_HDC_PORT": "9711",
+    "ALTHDC_HDC_ALLOWED": "wt0"
   },
   "restart": true,
   "max_restarts": 10,

@@ -40,9 +40,20 @@ The wrapper waits for the NetBird `wt0` interface before enabling TCP mode.
 `hdcd` owns the listener lifecycle. If NetBird is recreated, restart the
 wrapper service to apply the same fixed port after the interface returns.
 Native `hdcd` binds `0.0.0.0` on this device, so the wrapper also installs an
-idempotent firewall rule that accepts TCP 9711 only on `wt0` and drops the same
-port on every other input interface. HDC authentication remains controlled by
-the native daemon.
+idempotent firewall chain. The default accepts TCP 9711 only on `wt0` and drops
+the same port on every other input interface. HDC authentication remains
+controlled by the native daemon.
+
+To allow a private Wi-Fi subnet as well, set the unit environment to a
+comma-separated allowlist. An optional `@CIDR` limits the source range.
+
+```json
+"ALTHDC_HDC_ALLOWED": "wt0,wlan0@192.168.3.0/24"
+```
+
+Keep the CIDR specific to a trusted network. Do not use `wlan0` by itself on a
+public or shared network. The firewall chain is rebuilt on every wrapper start,
+so removing an entry removes its previous rule.
 
 ## Verified on the target device
 
