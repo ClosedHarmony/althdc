@@ -103,8 +103,9 @@ the wrapper waits for `wt0`, then executes the unprivileged HDC backend. Do not
 enable this unit until the manually launched instance has been stopped.
 If NetBird recreates `wt0`, restart the HDC service to refresh interface binding.
 
-Still unsupported: interactive shell/PTY, file transfer, general forwarding, app
-installation, hot key reload, mDNS/UDP discovery, and negotiated
+Still unsupported: file transfer, general forwarding, app installation, hot key
+reload, mDNS/UDP discovery, and negotiated
 HDC TCP encryption. Unsupported commands are rejected. Command output is
 bounded to 1 MiB and execution to 20 seconds; stdout/stderr are collected, not
-streamed. This is a development backend, not a complete replacement for hdcd.
+streamed. Interactive shell uses a PTY and streams shell data. This remains a
+development backend, not a complete replacement for hdcd.

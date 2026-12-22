@@ -6,6 +6,7 @@ use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     collections::BTreeMap,
+    fs::File,
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::{
@@ -25,6 +26,8 @@ const HANDSHAKE: u32 = 1;
 const CLOSE: u32 = 2;
 const ECHO_RAW: u32 = 10;
 const EXECUTE: u32 = 1001;
+const SHELL_INIT: u32 = 2000;
+const SHELL_DATA: u32 = 2001;
 mod forward;
 
 unsafe extern "C" {
@@ -322,7 +325,93 @@ fn execute(command: &[u8]) -> Result<Vec<u8>> {
     ensure!(out.len() <= MAX_PAYLOAD, "shell output exceeds limit");
     Ok(out)
 }
-fn session(mut stream: TcpStream, pem: &[u8]) -> Result<()> {
+struct ShellSession {
+    child: std::process::Child,
+    input: File,
+}
+
+fn start_shell(
+    writer: &Arc<std::sync::Mutex<TcpStream>>,
+    channel: u32,
+    root: bool,
+) -> Result<ShellSession> {
+    let terminal = crate::unix::pty::open()?;
+    let input = File::from(terminal.master.try_clone()?);
+    let output = File::from(terminal.master);
+    let slave = terminal.slave;
+    let parent = unsafe { libc::getpid() };
+    let mut process = Command::new("/bin/sh");
+    process
+        .arg("-i")
+        .env_clear()
+        .env(
+            "PATH",
+            "/usr/local/bin:/bin:/usr/bin:/system/bin:/vendor/bin",
+        )
+        .env("HOME", if root { "/root" } else { "/data/local/tmp" })
+        .env("TMPDIR", "/data/local/tmp")
+        .env("TERM", "ansi")
+        .env("USER", if root { "root" } else { "shell" })
+        .stdin(std::process::Stdio::from(File::from(slave.try_clone()?)))
+        .stdout(std::process::Stdio::from(File::from(slave.try_clone()?)))
+        .stderr(std::process::Stdio::from(File::from(slave)));
+    unsafe {
+        process.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) < 0
+                || libc::getppid() != parent
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setsid() < 0 || libc::ioctl(0, 0x540E, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = process.spawn()?;
+    std::thread::spawn({
+        let writer = writer.clone();
+        move || {
+            let mut output = output;
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                match output.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(size) => {
+                        if forward::send(
+                            &writer,
+                            Packet {
+                                channel,
+                                command: ECHO_RAW,
+                                body: buffer[..size].to_vec(),
+                            },
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = forward::send(
+                &writer,
+                Packet {
+                    channel,
+                    command: CLOSE,
+                    body: vec![1],
+                },
+            );
+        }
+    });
+    Ok(ShellSession { child, input })
+}
+
+fn stop_shell(shell: &mut ShellSession) {
+    let _ = shell.child.kill();
+    let _ = shell.child.wait();
+}
+
+fn session(mut stream: TcpStream, pem: &[u8], root: bool) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     stream.set_nodelay(true)?;
@@ -330,6 +419,7 @@ fn session(mut stream: TcpStream, pem: &[u8]) -> Result<()> {
     stream.set_read_timeout(None)?;
     let writer = Arc::new(std::sync::Mutex::new(stream.try_clone()?));
     let mut forwarding = forward::Forwarding::new(writer.clone());
+    let mut shell = None;
     loop {
         let p = Packet::read(&mut stream)?;
         match p.command {
@@ -358,7 +448,26 @@ fn session(mut stream: TcpStream, pem: &[u8]) -> Result<()> {
                     },
                 )?;
             }
+            SHELL_INIT => {
+                ensure!(shell.is_none(), "HDC shell already initialized");
+                shell = Some(start_shell(&writer, p.channel, root)?);
+            }
+            SHELL_DATA => {
+                let shell = shell
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("HDC shell is not initialized"))?;
+                shell.input.write_all(&p.body)?;
+                shell.input.flush()?;
+            }
             CLOSE => {
+                if shell.is_some() {
+                    if p.body.first().is_some_and(|b| *b > 0) {
+                        if let Some(shell) = shell.as_mut() {
+                            stop_shell(shell);
+                        }
+                    }
+                    shell = None;
+                }
                 forwarding.close_channel(p.channel);
                 if p.body.first().is_some_and(|b| *b > 0) {
                     forward::send(
@@ -471,7 +580,7 @@ pub fn run(addr: SocketAddr, key_path: &str, root: bool) -> Result<()> {
         let count = count.clone();
         let pem = pem.clone();
         std::thread::spawn(move || {
-            if let Err(e) = session(stream, &pem) {
+            if let Err(e) = session(stream, &pem, root) {
                 eprintln!("HDC session closed: {e}");
             }
             count.fetch_sub(1, Ordering::AcqRel);
